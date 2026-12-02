@@ -1,5 +1,17 @@
 # The OKAPI Project #
 
+> **This repository is retired.** OKAPI lives at
+> [opencaching/okapi](https://github.com/opencaching/okapi): code, issues, pull
+> requests and [releases](https://github.com/opencaching/okapi/releases), for
+> every Opencaching site including opencaching.de. Please don't open issues or
+> pull requests here.
+>
+> This repository only still holds the branches of two open pull requests in
+> opencaching/okapi ([#657](https://github.com/opencaching/okapi/pull/657) `up/caches-crud`,
+> [#674](https://github.com/opencaching/okapi/pull/674) `up/users-register`). It will be
+> archived once they are merged (planned for 28 Dec 2026).
+
+
 Quick download link: [latest version](https://github.com/opencaching/okapi/archive/master.zip).
 
 
