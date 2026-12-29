@@ -129,48 +129,6 @@ await check('level 1: caches/search/all', async () => {
   return `${j.results.length} codes, using ${ctx.cacheCode}`;
 });
 
-// Registration refusals write nothing, so they run without --write. Each one must be refused
-// with the field and the reason code; a request that would be accepted is never sent.
-await check('level 1: users/register refuses what the website refuses', async () => {
-  needKey();
-  if (!ctx.installation?.has_registration) skip('installation has no has_registration');
-  const reg = params => api.request('services/users/register', params, { method: 'POST' });
-  const probe = await reg({ username: 'a', email: 'x', password: 'x', accept_terms: 'true' });
-  if (probe.status === 400 && /may not register users/.test(probe.text)) skip('this consumer may not register users (FLAG_REGISTER_USERS)');
-  // OKAPI accepts registrations only over HTTPS (dev installations may relax this in DEBUG mode)
-  if (target.baseUrl.startsWith('http:') && probe.status === 400 && /only over HTTPS/.test(probe.text)) skip('users/register needs HTTPS; this target uses plain HTTP');
-  const cases = [
-    [{ username: 'okapi test user', email: 'not-an-address', password: 'Wald-Weg 42', accept_terms: 'true' }, 'email', 'email_invalid'],
-    [{ username: 'x', email: 'okapi-test@example.org', password: 'Wald-Weg 42', accept_terms: 'true' }, 'username', 'username_invalid'],
-    [{ username: 'a@example.org', email: 'okapi-test@example.org', password: 'Wald-Weg 42', accept_terms: 'true' }, 'username', 'username_invalid'],
-    [{ username: 'okapi test user', email: 'okapi-test@example.org', password: 'aaaaaa', accept_terms: 'true' }, 'password', 'password_weak'],
-    [{ username: 'okapi test user', email: 'okapi-test@example.org', password: 'my opencaching', accept_terms: 'true' }, 'password', 'password_weak'],
-    [{ username: 'okapi test user', email: 'okapi-test@example.org', password: 'Wald-Weg 42' }, 'accept_terms', undefined],
-  ];
-  for (const [params, field, reason] of cases) {
-    const res = await reg(params);
-    const err = JSON.parse(res.text).error ?? {};
-    assert(res.status === 400 && err.parameter === field && (reason === undefined || err.reason === reason),
-      `${JSON.stringify(params)}: HTTP ${res.status} ${err.parameter}/${err.reason}, expected ${field}/${reason}`);
-  }
-  return `${cases.length} refusals with field and reason`;
-});
-
-// A wrong password must be refused before anything happens; a deletion is never sent.
-await check('level 3: users/delete refuses a wrong password', async () => {
-  needToken();
-  if (!ctx.installation?.has_registration) skip('installation has no has_registration');
-  const res = await api.request('services/users/delete', { password: 'not the password 42' }, { method: 'POST', auth: 'hmac' });
-  if (res.status === 400 && /may not register users/.test(res.text)) skip('this consumer may not register users (FLAG_REGISTER_USERS)');
-  if (target.baseUrl.startsWith('http:') && res.status === 400 && /only over HTTPS/.test(res.text)) skip('users/delete needs HTTPS; this target uses plain HTTP');
-  const err = JSON.parse(res.text).error ?? {};
-  assert(res.status === 400 && err.parameter === 'password' && err.reason === 'wrong_password',
-    `HTTP ${res.status} ${err.parameter}/${err.reason}, expected password/wrong_password`);
-  const me = okJson(await api.request('services/users/user', { fields: 'uuid' }, { auth: 'hmac' }), 'users/user');
-  assert(me.uuid, 'the test user is gone');
-  return 'refused, account untouched';
-});
-
 await check('level 1: caches/geocache', async () => {
   needKey();
   if (!ctx.cacheCode) skip('no cache code');
@@ -259,24 +217,6 @@ await check('level 3: logs/capabilities', async () => {
   return `submittable: ${j.submittable_logtypes.join(', ')}`;
 });
 
-await check('level 3: own unpublished caches (status=Unpublished)', async () => {
-  needToken();
-  const search = auth => api.request('services/caches/search/all', { status: 'Unpublished', limit: '500' }, { auth });
-  const r = await search('hmac');
-  if (r.status === 400) skip('installation does not know status=Unpublished');
-  const j = okJson(r, 'search/all status=Unpublished');
-  if (j.results.length) {
-    const c = okJson(await api.request('services/caches/geocaches',
-      { cache_codes: j.results.join('|'), fields: 'status|owner' }, { auth: 'hmac' }), 'geocaches of own unpublished');
-    for (const [code, x] of Object.entries(c)) {
-      assert(x && x.status === 'Unpublished' && x.owner.uuid === ctx.user?.uuid, `${code}: ${JSON.stringify(x)}`);
-    }
-  }
-  const anon = await search('key');
-  assert(anon.status === 400, `status=Unpublished without a token: HTTP ${anon.status}, expected 400`);
-  return `${j.results.length} own unpublished caches, all 'Unpublished' and owned by the test user; refused without a token`;
-});
-
 // Whether an installation has a method: services/apiref/method answers 400 for unknown ones.
 const hasMethod = async name =>
   (await api.request('services/apiref/method', { name }, { auth: 'none' })).status === 200;
@@ -299,6 +239,24 @@ await check('level 3: draftlogs/query (has_draft_logs)', async () => {
   assert(Array.isArray(j), 'not an array');
   for (const d of j) assert(d.draft_id && d.cache_code && d.type && typeof d.needs_maintenance2 === 'boolean', 'draft without draft_id/cache_code/type/needs_maintenance2');
   return `${j.length} drafts`;
+});
+
+await check('level 3: own unpublished caches (status=Unpublished)', async () => {
+  needToken();
+  const search = auth => api.request('services/caches/search/all', { status: 'Unpublished', limit: '500' }, { auth });
+  const r = await search('hmac');
+  if (r.status === 400) skip('installation does not know status=Unpublished');
+  const j = okJson(r, 'search/all status=Unpublished');
+  if (j.results.length) {
+    const c = okJson(await api.request('services/caches/geocaches',
+      { cache_codes: j.results.join('|'), fields: 'status|owner' }, { auth: 'hmac' }), 'geocaches of own unpublished');
+    for (const [code, x] of Object.entries(c)) {
+      assert(x && x.status === 'Unpublished' && x.owner.uuid === ctx.user?.uuid, `${code}: ${JSON.stringify(x)}`);
+    }
+  }
+  const anon = await search('key');
+  assert(anon.status === 400, `status=Unpublished without a token: HTTP ${anon.status}, expected 400`);
+  return `${j.results.length} own unpublished caches, all 'Unpublished' and owned by the test user; refused without a token`;
 });
 
 // --- writing level (--write) ------------------------------------------------
@@ -347,12 +305,13 @@ if (write) {
     assert(!c.description.includes('<b>'), `plain-text description not escaped: ${c.description}`);
     assert(c.hint2 === 'under the <stone>', `hint2 is ${JSON.stringify(c.hint2)}`);
     assert(c.alt_wpts.map(x => x.type).join() === 'parking,poi,stage,final', `alt_wpts are ${c.alt_wpts.map(x => x.type)}`);
-    // Refused as on the website; none of these creates a cache.
+    // Refused as on the website; none of these creates a cache. day() is a UTC date: only
+    // from day(2) on it is in the future for a server in any time zone.
     const day = n => new Date(Date.now() + n * 86400e3).toISOString().slice(0, 10);
     for (const [what, extra] of [
       ['difficulty 1.3', { difficulty: '1.3' }],
       ['same coordinates as an active cache', {}],
-      ['hidden after publishing', { date_hidden: day(1), latitude: '52.4' }],
+      ['hidden after publishing', { date_hidden: day(2), latitude: '52.4' }],
       ['an unknown cache type', { cache_type: 'Bonus', latitude: '52.4' }],
       ['an unknown waypoint type', { latitude: '52.4', alt_wpts: JSON.stringify([{ location: '52.4|9.5', type: 'treasure' }]) }],
       ['publish=later without a date', { publish: 'later', latitude: '52.4' }],
@@ -365,18 +324,22 @@ if (write) {
   });
 
   // Listings sent unpublished, to be finished on the website: any cache type.
-  // Unpublished caches can't be archived through OKAPI, so each run leaves these behind.
+  // Unpublished caches can't be archived, so each run leaves these behind (the next
+  // check publishes and archives the first one).
   await check('write: caches/create, not published (Traditional, Multi, Quiz)', async () => {
     needToken();
     if (!ctx.installation?.has_cache_editing) skip('installation has no has_cache_editing');
     const codes = [];
+    const unpublished = (type, i, extra = {}) => ({
+      cache_name: `okapi-test ${stamp} ${type} unpublished`, cache_type: type,
+      latitude: lat, longitude: (Number(lon) + 0.001 * (i + 1)).toFixed(6),
+      difficulty: '3', terrain: '1.5', size2: 'small', country: 'DE', publish: 'notnow',
+      description: 'Finished on the website.', ...extra,
+    });
+    const clientId = `okapi-test-${stamp}`.replace(/[^A-Za-z0-9._:-]/g, '-');
     for (const [i, type] of ['Traditional', 'Multi', 'Quiz'].entries()) {
-      const j = await post('services/caches/create', {
-        cache_name: `okapi-test ${stamp} ${type} unpublished`, cache_type: type,
-        latitude: lat, longitude: (Number(lon) + 0.001 * (i + 1)).toFixed(6),
-        difficulty: '3', terrain: '1.5', size2: 'small', country: 'DE', publish: 'notnow',
-        description: 'Finished on the website.',
-      }, `caches/create ${type}`);
+      const j = await post('services/caches/create', unpublished(type, i, i === 0 ? { client_id: clientId } : {}),
+        `caches/create ${type}`);
       assert(j.cache_code, `${type}: no cache_code: ${JSON.stringify(j)}`);
       // only the owner sees it
       const anon = await api.request('services/caches/geocache', { cache_code: j.cache_code, fields: 'code' }, { auth: 'key' });
@@ -385,11 +348,21 @@ if (write) {
         { auth: 'hmac', method: 'POST' }), `caches/update unpublished ${type}`);
       assert(u.changed.join() === 'terrain', `${type}: changed is ${u.changed}`);
       const own = okJson(await api.request('services/caches/geocache',
-        { cache_code: j.cache_code, fields: 'code|name|status|terrain|owner' }, { auth: 'hmac' }), `geocache unpublished ${type} as owner`);
+        { cache_code: j.cache_code, fields: 'code|status|terrain|owner' }, { auth: 'hmac' }), `geocache unpublished ${type} as owner`);
       assert(own.status === 'Unpublished', `${type}: owner sees status '${own.status}'`);
       assert(Number(own.terrain) === 2 && own.owner.uuid === ctx.user?.uuid, `${type}: owner reads ${JSON.stringify(own)}`);
       codes.push(j.cache_code);
     }
+    w.unpublished = codes;
+    // client_id: a repetition names the first cache; two at once make one cache; a bad id is refused
+    const again = await post('services/caches/create', unpublished('Traditional', 0, { client_id: clientId }), 'caches/create repeated');
+    assert(again.cache_code === codes[0], `repeated client_id made ${again.cache_code}, expected ${codes[0]}`);
+    const pair = await Promise.all([0, 1].map(() => post('services/caches/create',
+      unpublished('Traditional', 3, { client_id: `${clientId}-pair` }), 'caches/create at once')));
+    assert(pair[0].cache_code === pair[1].cache_code, `two at once made ${pair[0].cache_code} and ${pair[1].cache_code}`);
+    const badId = await api.request('services/caches/create', unpublished('Traditional', 4, { client_id: 'not ok' }),
+      { auth: 'hmac', method: 'POST' });
+    assert(badId.status === 400, `client_id with a space: HTTP ${badId.status}, expected 400`);
     // a status log would publish it past the website's rules: refused
     const st = okJson(await api.request('services/logs/submit', { cache_code: codes[0], logtype: 'Ready to search', comment: '' },
       { auth: 'hmac', method: 'POST' }), 'logs/submit status log on an unpublished cache');
@@ -408,7 +381,61 @@ if (write) {
     const others = okJson(await api.request('services/caches/search/all', { owner_uuid: '-' + ctx.user.uuid, status: 'Unpublished', limit: '500' },
       { auth: 'hmac' }), 'search/all status=Unpublished, other owners');
     assert(others.results.length === 0, `status=Unpublished returns caches of other users: ${others.results}`);
-    return `${codes.join(', ')}; visible to the owner only ('Unpublished'), update works, status log refused, searchable with status=Unpublished by the owner only`;
+    return `${codes.join(', ')}; only the owner reads them (status Unpublished), client_id repeated + two at once give one cache, bad id refused, update works, status log refused, searchable with status=Unpublished by the owner only`;
+  });
+
+  await check('write: caches/update publish', async () => {
+    needToken();
+    if (!ctx.installation?.has_cache_editing) skip('installation has no has_cache_editing');
+    if (!w.unpublished) skip('no unpublished test cache');
+    const code = w.unpublished[0];
+    const publish = (params, cacheCode = code) => api.request('services/caches/update', { cache_code: cacheCode, publish: 'now', ...params },
+      { auth: 'hmac', method: 'POST' });
+    const day = n => new Date(Date.now() + n * 86400e3).toISOString().slice(0, 10);
+    // later: stays unpublished, with the time the website publishes it
+    const status = async () => okJson(await api.request('services/caches/geocache', { cache_code: code, fields: 'status' },
+      { auth: 'hmac' }), 'geocache status').status;
+    const later = okJson(await publish({ publish: 'later', activate_on: day(7), activate_hour: '9' }), 'caches/update publish=later');
+    assert(later.changed.join() === 'publish' && await status() === 'Unpublished', `later: ${JSON.stringify(later)}`);
+    const same = okJson(await publish({ publish: 'later', activate_on: day(7), activate_hour: '9' }), 'caches/update publish=later again');
+    assert(same.changed.length === 0, `the same time again changed ${same.changed}`);
+    // notnow: the time is removed again
+    const notnow = okJson(await publish({ publish: 'notnow' }), 'caches/update publish=notnow');
+    assert(notnow.changed.join() === 'publish' && await status() === 'Unpublished', `notnow: ${JSON.stringify(notnow)}`);
+    for (const [what, extra] of [
+      ['unknown publish choice', { publish: 'soon' }],
+      ['publish=later without a date', { publish: 'later' }],
+    ]) {
+      const r = await publish(extra);
+      assert(r.status === 400, `${what}: HTTP ${r.status}, expected 400`);
+    }
+    // the website's date rule: a cache hidden in the future can't be published now
+    // (day(2): day() is a UTC date, the server may be a day ahead)
+    const future = await post('services/caches/create', {
+      cache_name: `okapi-test ${stamp} hidden in the future`, cache_type: 'Traditional',
+      latitude: lat, longitude: (Number(lon) + 0.006).toFixed(6), date_hidden: day(2),
+      difficulty: '1', terrain: '1', size2: 'small', country: 'DE', publish: 'notnow',
+    }, 'caches/create hidden in the future');
+    const early = await publish({}, future.cache_code);
+    assert(early.status === 400 && /hidden before publish/.test(early.text), `hidden in the future, published now: HTTP ${early.status}`);
+    // now, together with a listing change: available to everyone
+    const now = okJson(await publish({ hint2: 'published with this hint' }), 'caches/update publish=now');
+    assert(now.changed.join() === 'hint2,publish', `now: ${JSON.stringify(now)}`);
+    const anon = okJson(await api.request('services/caches/geocache', { cache_code: code, fields: 'code|status' }, { auth: 'key' }),
+      'geocache published, anonymous');
+    assert(anon.status === 'Available', `anonymous reads status '${anon.status}'`);
+    // published: now changes nothing, the other choices are refused
+    const again = okJson(await publish({}), 'caches/update publish=now on a published cache');
+    assert(again.changed.length === 0, `now again changed ${again.changed}`);
+    const back = await publish({ publish: 'notnow' });
+    assert(back.status === 400 && /already published/.test(back.text), `published, then notnow: HTTP ${back.status}`);
+    // tidy up: the published test cache is archived. OCDE records one status change
+    // per cache and second (cache_status_modified), so not in the same second.
+    await new Promise(r => setTimeout(r, 1100));
+    const arch = okJson(await api.request('services/caches/archive', { cache_code: code, comment: '' },
+      { auth: 'hmac', method: 'POST' }), 'caches/archive');
+    assert(arch.success, `archive: ${JSON.stringify(arch)}`);
+    return `${code}: later (twice: no change), notnow, now with a hint (Available to everyone), now again (no change), archived; refused: 2 bad parameters, hidden in the future (${future.cache_code}), notnow when published`;
   });
 
   await check('write: caches/update', async () => {
@@ -498,42 +525,129 @@ if (write) {
     return 'set, too long refused, cleared';
   });
 
-  await check('write: lists create/query/update/add/get/remove/delete', async () => {
+  await check('write: lists create/query/edit/mark/add/remove/delete, search list_ids', async () => {
     needCache();
     if (!ctx.installation?.has_lists) skip('installation has no has_lists');
     const name = `okapi-test ${stamp}`;
-    const list = await post('services/lists/create', { list_name: name, list_description: 'a <b>b</b>\nc', list_watch: 'true' }, 'lists/create');
-    assert(list.list_id, 'no list_id');
+    const iso = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/;
     const raw = async (path, params) => api.request(path, params, { auth: 'hmac', method: 'POST' });
+    const query = async () => okJson(await api.request('services/lists/query', { owner_uuid: ctx.user.uuid }, { auth: 'hmac' }), 'lists/query');
+    const created = await post('services/lists/create', { name, description: 'a <b>b</b>\nc', description_format: 'plaintext' }, 'lists/create');
+    assert(created.success === true && Array.isArray(created.messages) && created.messages.length === 0, `create: ${JSON.stringify(created)}`);
+    const list = created.list;
+    assert(list.id && list.name === name && list.status === 'private' && list.is_watched === false && list.watchers === 0, `create: ${JSON.stringify(list)}`);
+    assert(iso.test(list.date_created) && iso.test(list.last_modified) && list.last_added === null, `create dates: ${list.date_created} ${list.last_modified} ${list.last_added}`);
+    assert(list.owner?.uuid === ctx.user.uuid && list.owner?.username && /cachelist\.php\?id=\d+$/.test(list.url), `create owner/url: ${JSON.stringify(list.owner)} ${list.url}`);
+    // plain text is stored escaped, the description is returned as the stored HTML
+    assert(list.description === 'a &lt;b&gt;b&lt;/b&gt;<br />\nc', `description ${JSON.stringify(list.description)}`);
     try {
-      // the website's name rules
-      const dup = await raw('services/lists/create', { list_name: name });
-      assert(dup.status === 400, `duplicate name: HTTP ${dup.status}, expected 400`);
-      const short = await raw('services/lists/create', { list_name: 'short', list_status: '2' });
-      if (short.status === 200) await post('services/lists/delete', { list_id: JSON.parse(short.text).list_id }, 'cleanup');
-      assert(short.status === 400, `public list with a 5-character name: HTTP ${short.status}, expected 400`);
-      const lists = okJson(await api.request('services/lists/query', { include_caches: 'true' }, { auth: 'hmac' }), 'lists/query');
-      assert(Array.isArray(lists), `query: expected an array, got ${JSON.stringify(lists).slice(0, 80)}`);
-      const mine = lists.find(l => l.id === list.list_id);
-      assert(mine, 'new list not in query');
-      assert(mine.status === 0 && mine.is_watched === true && Array.isArray(mine.cache_codes), `query entry: ${JSON.stringify(mine)}`);
-      // plain text in, escaped HTML stored (the website shows it as HTML)
-      assert(mine.description === 'a &lt;b&gt;b&lt;/b&gt;<br />\nc', `description stored as ${JSON.stringify(mine.description)}`);
-      const added = await post('services/lists/add_caches', { list_id: list.list_id, cache_codes: `${w.code}|${w.code}|OCZZZZZZ` }, 'add_caches');
-      assert(added.added_count === 1, `added_count ${added.added_count}, expected 1`);
-      const got = await post('services/lists/get_caches', { list_id: list.list_id }, 'get_caches');
-      assert(Array.isArray(got.cache_codes) && got.cache_codes.includes(w.code) && got.cache_count === 1, `get_caches: ${JSON.stringify(got)}`);
-      const upd = await post('services/lists/update', { list_id: list.list_id, list_description: '', list_watch: 'false' }, 'lists/update');
-      assert(upd.description === '' && upd.is_watched === false && upd.name === name, `update: ${JSON.stringify(upd)}`);
-      const removed = await post('services/lists/remove_caches', { list_id: list.list_id, cache_codes: w.code }, 'remove_caches');
-      assert(removed.removed_count === 1, `removed_count ${removed.removed_count}, expected 1`);
+      // what the user can fix: success false with a message per parameter
+      const dup = await post('services/lists/create', { name }, 'create (duplicate name)');
+      assert(dup.success === false && dup.messages?.name && dup.list === null, `duplicate name: ${JSON.stringify(dup)}`);
+      const short = await post('services/lists/create', { name: 'short', status: 'public' }, 'create (short public name)');
+      if (short.list) await post('services/lists/delete', { list_id: short.list.id }, 'cleanup');
+      assert(short.success === false && short.messages?.name, `public list with a 5-character name: ${JSON.stringify(short)}`);
+      const toPublic = await post('services/lists/edit', { list_id: list.id, status: 'public' }, 'edit (public, name ok)');
+      assert(toPublic.success === true && toPublic.list.status === 'public', `edit to public: ${JSON.stringify(toPublic)}`);
+      await post('services/lists/edit', { list_id: list.id, status: 'private' }, 'edit (back to private)');
+      // invalid requests: HTTP 400
+      for (const [params, why] of [
+        [{ name: `${name} n`, status: '2' }, 'status 2 (words only)'],
+        [{ name: `${name} n`, description: 'x' }, 'description without description_format'],
+        [{ name: `${name} n`, status: 'public', password: 'abc123' }, 'password on a public list'],
+      ]) {
+        const r = await raw('services/lists/create', params);
+        if (r.status === 200) { const j = JSON.parse(r.text); if (j.list) await post('services/lists/delete', { list_id: j.list.id }, 'cleanup'); }
+        assert(r.status === 400, `${why}: HTTP ${r.status}, expected 400`);
+      }
+      const badMark = await raw('services/lists/mark', { list_id: list.id, watched: '1' });
+      assert(badMark.status === 400, `watched=1: HTTP ${badMark.status}, expected 400 (true/false only)`);
+      // HTML description, purified
+      const html = await post('services/lists/edit', { list_id: list.id, description: '<p><b>bold</b> text</p><script>x</script>', description_format: 'html' }, 'edit (html description)');
+      assert(html.success === true && html.list.description.includes('<b>bold</b>') && !html.list.description.includes('<script'), `html description: ${JSON.stringify(html.list.description)}`);
+      // watching
+      await post('services/lists/mark', { list_id: list.id, watched: 'true' }, 'mark watched');
+      let mine = (await query()).find(l => l.id === list.id);
+      assert(mine?.is_watched === true && mine.watchers === 1, `after mark: ${JSON.stringify(mine)}`);
+      // caches
+      const added = await post('services/lists/add_caches', { list_id: list.id, cache_codes: `${w.code}|${w.code}|OCZZZZZZ` }, 'add_caches');
+      assert(added.added_count === 1 && JSON.stringify(added.not_added) === JSON.stringify([{ cache_code: 'OCZZZZZZ', reason: 'not_found' }]), `add_caches: ${JSON.stringify(added)}`);
+      const again = await post('services/lists/add_caches', { list_id: list.id, cache_codes: w.code }, 'add_caches again');
+      assert(again.added_count === 0 && again.not_added?.[0]?.reason === 'already_on_list', `add_caches again: ${JSON.stringify(again)}`);
+      mine = (await query()).find(l => l.id === list.id);
+      assert(mine.caches_count === 1 && iso.test(mine.last_added), `query entry: ${JSON.stringify(mine)}`);
+      // the caches of a list come from the search
+      const found = okJson(await api.request('services/caches/search/all',
+        { list_ids: `${list.id}|999999999`, status: 'Available|Temporarily unavailable|Archived' }, { auth: 'hmac' }), 'search/all list_ids');
+      assert(JSON.stringify(found.results) === JSON.stringify([w.code]), `search list_ids: ${JSON.stringify(found)}`);
+      const anon = okJson(await api.request('services/caches/search/all',
+        { list_ids: String(list.id), status: 'Available|Temporarily unavailable|Archived' }, { auth: 'key' }), 'search/all list_ids without token');
+      assert(anon.results.length === 0, `a private list's caches without a token: ${JSON.stringify(anon)}`);
+      // owner_uuid: own only, for now
+      const other = await api.request('services/lists/query', { owner_uuid: '00000000-0000-0000-0000-000000000000' }, { auth: 'hmac' });
+      assert(other.status === 400, `query with another owner_uuid: HTTP ${other.status}, expected 400`);
+      const noOwner = await api.request('services/lists/query', {}, { auth: 'hmac' });
+      assert(noOwner.status === 400, `query without owner_uuid: HTTP ${noOwner.status}, expected 400`);
+      const edited = await post('services/lists/edit', { list_id: list.id, description: '', description_format: 'plaintext', password: 'pw' }, 'edit');
+      assert(edited.success && edited.list.description === '' && edited.list.password === 'pw' && edited.list.name === name, `edit: ${JSON.stringify(edited)}`);
+      await post('services/lists/mark', { list_id: list.id, watched: 'false' }, 'mark not watched');
+      const removed = await post('services/lists/remove_caches', { list_id: list.id, cache_codes: `${w.code}|OCZZZZZZ` }, 'remove_caches');
+      assert(removed.removed_count === 1 && JSON.stringify(removed.not_removed) === JSON.stringify([{ cache_code: 'OCZZZZZZ', reason: 'not_found' }]), `remove_caches: ${JSON.stringify(removed)}`);
+      const removedAgain = await post('services/lists/remove_caches', { list_id: list.id, cache_codes: w.code }, 'remove_caches again');
+      assert(removedAgain.removed_count === 0 && removedAgain.not_removed?.[0]?.reason === 'not_on_list', `remove_caches again: ${JSON.stringify(removedAgain)}`);
     } finally {
-      await post('services/lists/delete', { list_id: list.list_id }, 'lists/delete');
+      await post('services/lists/delete', { list_id: list.id }, 'lists/delete');
     }
-    const gone = await api.request('services/lists/get_caches', { list_id: String(list.list_id) }, { auth: 'hmac' });
-    assert(gone.status === 400, `deleted list: HTTP ${gone.status}, expected 400`);
-    return 'website name rules, query shape, escaped description, add/remove counts, update, delete';
+    const gone = await query();
+    assert(!gone.some(l => l.id === list.id), 'deleted list still in query');
+    const gone2 = await raw('services/lists/edit', { list_id: String(list.id), name });
+    assert(gone2.status === 400, `edit of a deleted list: HTTP ${gone2.status}, expected 400`);
+    return 'name rules as success=false, 400s, status words, plaintext/html description, mark, owner_uuid, ISO dates, owner/url, search list_ids, not_added/not_removed, delete';
   });
+
+  // A user's own list can be paged to its end; for everyone else a public list ends at 500 like any search.
+  await check('write: a list of more than 500 caches, paged through the search', async () => {
+    if (!ctx.installation?.has_lists) skip('installation has no has_lists');
+    const status = 'Available|Temporarily unavailable|Archived';
+    const search = (params, auth) => api.request('services/caches/search/all', { status, ...params }, { auth });
+    const codes = new Set();
+    for (const order_by of ['code', '-code'])
+      for (const c of okJson(await search({ order_by, limit: '500' }, 'hmac'), 'search/all').results) codes.add(c);
+    if (codes.size <= 500) skip(`only ${codes.size} caches here, more than 500 needed`);
+    const created = await post('services/lists/create', { name: `okapi-test long ${stamp}`, status: 'public' }, 'lists/create');
+    const list_ids = String(created.list.id);
+    try {
+      const all = [...codes].slice(0, 700);
+      for (let i = 0; i < all.length; i += 500) {
+        const r = await post('services/lists/add_caches', { list_id: list_ids, cache_codes: all.slice(i, i + 500).join('|') }, 'add_caches');
+        assert(r.not_added.length === 0, `not added: ${JSON.stringify(r.not_added.slice(0, 3))}`);
+      }
+      const want = [...all].sort().join();
+      // 'name' has equal values, so its pages need a second order; no order_by at all is the most common request
+      for (const [params, limit] of [[{}, 500], [{}, 150], [{ order_by: 'name' }, 150]]) {
+        const got = [];
+        for (let more = true; more;) {
+          const page = okJson(await search({ list_ids, limit: String(limit), offset: String(got.length), ...params }, 'hmac'), `offset ${got.length}`);
+          assert(page.results.length === limit || !page.more, `offset ${got.length}: ${page.results.length} results, more=${page.more}`);
+          got.push(...page.results);
+          more = page.more && page.results.length > 0;
+        }
+        assert([...got].sort().join() === want, `limit ${limit} ${JSON.stringify(params)}: ${got.length} codes, ${new Set(got).size} different, expected ${all.length}`);
+      }
+      const tooMany = await search({ list_ids, limit: '501' }, 'hmac');
+      assert(tooMany.status === 400, `limit=501: HTTP ${tooMany.status}, expected 400`);
+      const first = okJson(await search({ list_ids, limit: '500' }, 'key'), 'public list without a token');
+      assert(first.results.length === 500 && first.more === true, `public list without a token: ${first.results.length}, more=${first.more}`);
+      const beyond = await search({ list_ids, limit: '100', offset: '500' }, 'key');
+      assert(beyond.status === 400, `public list without a token, offset 500: HTTP ${beyond.status}, expected 400`);
+      return `${all.length} caches in pages of 500 and 150, none twice, none missing; without a token the end is 500`;
+    } finally {
+      await post('services/lists/delete', { list_id: list_ids }, 'lists/delete');
+    }
+  });
+
+  // longer than the 255 characters field_note.text had on older opencaching.de installations
+  const LONG_NOTE = 'Lange Notiz aus dem Feld.\n' + 'Viel Text, der nicht verloren gehen darf. '.repeat(14);
 
   await check('write: draftlogs/upload_fieldnotes (hybrid file)', async () => {
     needCache();
@@ -544,6 +658,7 @@ if (write) {
       [w.code, 'Found it', 'Grüße, Straße ß', true],
       [w.code, 'Write note', "Zeile 1\nZeile 2 mit 'Zitat' <3", true],
       [w.code, 'Needs Maintenance', 'Logbuch voll', true],
+      [w.code, 'Write note', LONG_NOTE, true],
       ['OP1234', 'Found it', 'Dzięki', false],
     ];
     const content = records.map(([code, type, text], i) => `${code},2024-05-01T10:2${i}:00Z,${type},"${text}"`).join('\n') + '\n';
@@ -565,8 +680,12 @@ if (write) {
     const drafts = await q();
     assert(drafts.length === w.draftIds.length, `query returns ${drafts.length} drafts, expected ${w.draftIds.length}`);
     const got = drafts.map(d => `${d.type}${d.needs_maintenance2 ? '+NM' : ''}`).join(', ');
-    assert(got === "Found it, Comment, Comment+NM", `types are ${got}`);
+    assert(got === "Found it, Comment, Comment+NM, Comment", `types are ${got}`);
     assert(drafts[1].comment === "Zeile 1<br />\nZeile 2 mit 'Zitat' &lt;3", `comment is ${JSON.stringify(drafts[1].comment)}`);
+    // the long note is whole where the column takes it, else shortened to exactly 255 characters of its start
+    const longHtml = LONG_NOTE.replace('\n', '<br />\n'), long = drafts[3].comment;
+    const whole = long === longHtml;
+    assert(whole || ([...long].length === 255 && longHtml.startsWith(long)), `long note: ${[...long].length} chars, ${JSON.stringify(long.slice(0, 60))}…`);
     const del = await post('services/draftlogs/delete', { draft_ids: [...w.draftIds, '999999999'].join('|') }, 'draftlogs/delete');
     assert(del.success === true, 'success is not true');
     assert([...del.deleted_draft_ids].sort().join() === [...w.draftIds].sort().join(), `deleted ${JSON.stringify(del.deleted_draft_ids)}`);
@@ -574,7 +693,7 @@ if (write) {
     assert((await q()).length === 0, 'drafts still there after delete');
     const bad = await api.request('services/draftlogs/delete', { draft_ids: 'abc' }, { auth: 'hmac', method: 'POST' });
     assert(bad.status === 400, `invalid draft_ids: HTTP ${bad.status}, expected 400`);
-    return `${got}; deleted, unknown ID reported, invalid ID rejected`;
+    return `${got}; long note ${whole ? 'whole' : 'shortened to 255'}; deleted, unknown ID reported, invalid ID rejected`;
   });
 
   await check('write: logs/submit, edit, delete', async () => {

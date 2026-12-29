@@ -7,9 +7,10 @@
         website's "hide a cache" form, including its choices for publishing
         (<b>publish</b>), its date rules and its refusal of a second active
         cache at the same coordinates.</p>
-        <p>A geocache that is not published yet can't be read through OKAPI
-        (like any unpublished geocache); <b>cache_code</b> and <b>url</b> point
-        to it on the website.</p>
+        <p>A geocache that is not published yet can be read through OKAPI only by
+        its owner (status <b>Unpublished</b>, see
+        <a href="%OKAPI:methodref:services/caches/geocache%">services/caches/geocache</a>);
+        <b>cache_code</b> and <b>url</b> point to it on the website.</p>
         <p>This method is only available on installations that support cache editing.
         Check the <b>has_cache_editing</b> field in
         <a href="%OKAPI:methodargref:services/apisrv/installation%">services/apisrv/installation</a>
@@ -74,11 +75,13 @@
             <li><b>later</b> - published by the website at <b>activate_on</b>,
             <b>activate_hour</b>;</li>
             <li><b>notnow</b> - not published; the owner finishes the listing and
-            publishes it later on the website.</li>
+            publishes it later, on the website or with the <b>publish</b> parameter of
+            <a href="%OKAPI:methodref:services/caches/update%">services/caches/update</a>.</li>
         </ul>
         <p>Every cache type can be sent with any of these choices. An unpublished
-        geocache is not visible through OKAPI, not even to its owner, but its owner
-        can still change it with services/caches/update.</p>
+        geocache is visible through OKAPI only to its owner (status
+        <b>Unpublished</b>), who can still change it with
+        <a href="%OKAPI:methodref:services/caches/update%">services/caches/update</a>.</p>
     </opt>
     <opt name='activate_on'>
         <p>With <b>publish</b>=<b>later</b> (and then mandatory): the day of
@@ -102,6 +105,14 @@
         additional waypoint with its coordinates, as on the website, which has
         no way to hide one. A <b>final</b> waypoint gives the final location
         away: don't send one unless that is what the owner wants.</p>
+    </opt>
+    <opt name='client_id'>
+        <p>An identifier your application makes once for each new geocache (e.g. a
+        UUID; up to 64 letters, digits and <b>. _ : -</b>) and sends again with every
+        repetition of this request. If a geocache was already created with it (by the
+        same user through your application), nothing new is created and the answer
+        names that geocache, so a repetition after a lost answer never makes a second
+        one. Without it, every request creates a geocache.</p>
     </opt>
     <common-format-params/>
     <returns>
